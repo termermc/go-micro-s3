@@ -118,7 +118,11 @@ func (s *Signer) SignPayload(date string, payload string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.keyDate != date {
+	if s.keyDate == date {
+		// Between the time when we dropped the read lock and acquired the write lock, another goroutine computed the
+		// key already.
+		key = s.key
+	} else {
 		key = hmacSha256(s.secretKeyWithPrefix, date)
 		key = hmacSha256(key, s.region)
 		key = hmacSha256(key, "s3")
