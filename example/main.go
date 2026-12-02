@@ -3,13 +3,12 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 
 	s3 "pkg.termer.net/micro-s3"
 )
 
-const bucketName = "files"
-
-func CreateBucketAndUploadFile() error {
+func CreateBucketAndUploadFile(bucket, filePath string) error {
 	client, err := s3.New(s3.Config{
 		Endpoint:        os.Getenv("AWS_ENDPOINT"),
 		Region:          os.Getenv("AWS_REGION"),
@@ -22,16 +21,16 @@ func CreateBucketAndUploadFile() error {
 
 	ctx := context.Background()
 
-	err = client.CreateBucket(ctx, bucketName, nil)
+	err = client.CreateBucket(ctx, bucket, nil)
 	if err != nil {
 		return err
 	}
 
 	res, err := client.UploadFile(
 		ctx,
-		bucketName,
-		"avatars/user.jpg",
-		"/path/to/avatar.jpg",
+		bucket,
+		filepath.Base(filePath),
+		filePath,
 		nil,
 	)
 	if err != nil {
@@ -44,7 +43,12 @@ func CreateBucketAndUploadFile() error {
 }
 
 func main() {
-	err := CreateBucketAndUploadFile()
+	if len(os.Args) < 3 {
+		println("usage: example <bucket> /path/to/file")
+		os.Exit(2)
+	}
+
+	err := CreateBucketAndUploadFile(os.Args[1], os.Args[2])
 	if err != nil {
 		panic(err)
 	}
