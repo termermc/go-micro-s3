@@ -109,11 +109,12 @@ type Request struct {
 	Header http.Header
 
 	// If not nil, the request body will be streamed from this reader.
-	// If set, BodyReaderLen must also be set.
+	// It must yield at least BodyReaderLen bytes.
 	BodyReader io.Reader
 
-	// If not zero, the request body will be streamed from BodyReader.
-	// If set, BodyReader must also be set.
+	// The number of bytes to send from BodyReader.
+	// It must not be negative, and if it is greater than zero, BodyReader must not be nil.
+	// Zero sends an empty body.
 	BodyReaderLen int64
 
 	// If not nil, this payload will be sent as the request body.
@@ -160,6 +161,15 @@ func (c *Client) mkNormalizedUrl(bucket string, key string) *url.URL {
 // Do signs and sends an S3 Request.
 // On a non-2XX response it returns an *Error and a nil response.
 func (c *Client) Do(ctx context.Context, r *Request) (*http.Response, error) {
+	if r.BodyPayload == nil {
+		if r.BodyReaderLen < 0 {
+			return nil, errors.New("s3: BodyReaderLen must not be negative")
+		}
+		if r.BodyReaderLen > 0 && r.BodyReader == nil {
+			return nil, errors.New("s3: BodyReader is nil but BodyReaderLen is non-zero")
+		}
+	}
+
 	u := c.mkNormalizedUrl(r.Bucket, r.Key)
 	if len(r.Query) > 0 {
 		u.RawQuery = ToCanonicalQuery(r.Query)
