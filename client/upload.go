@@ -46,8 +46,10 @@ const abortTimeout = time.Minute
 // concurrently, starting at content's current offset if it also implements io.Seeker (content is then left positioned
 // after the uploaded data). Otherwise, parts are read from content sequentially.
 //
-// content must yield AT LEAST contentLen bytes; a short read fails the upload, and a
-// failed multipart upload is aborted.
+// Exactly contentLen bytes are read from content and uploaded.
+// If content yields fewer bytes, the upload fails.
+// If content yields more, the extra bytes are not read: the object is truncated to contentLen bytes, and remaining
+// content is left positioned right after the uploaded data.
 //
 // opts may be nil.
 func (c *Client) Upload(
@@ -69,10 +71,17 @@ func (c *Client) Upload(
 	}
 
 	if contentLen <= c.multipartThreshold {
+		// Limit the body so that extra bytes in content are left unread, the same as in multipart uploads.
+		// Without this, net/http would drain content to EOF and then fail the request.
+		var body io.Reader
+		if content != nil {
+			body = io.LimitReader(content, contentLen)
+		}
+
 		out, err := c.api.PutObject(ctx, &api.PutObjectInput{
 			Bucket:        bucket,
 			Key:           key,
-			Body:          content,
+			Body:          body,
 			ContentLength: contentLen,
 			ContentType:   opts.ContentType,
 			Metadata:      opts.Metadata,
@@ -131,7 +140,14 @@ func (c *Client) asReaderAt(r io.Reader) (io.ReaderAt, int64, bool) {
 	return ra, base, true
 }
 
-func (c *Client) uploadMultipart(ctx context.Context, bucket, key string, content io.Reader, size int64, opts *UploadOptions) (UploadResult, error) {
+func (c *Client) uploadMultipart(
+	ctx context.Context,
+	bucket string,
+	key string,
+	content io.Reader,
+	size int64,
+	opts *UploadOptions,
+) (UploadResult, error) {
 	partSize, numParts, err := c.partLayout(size)
 	if err != nil {
 		return UploadResult{}, err
@@ -292,7 +308,6 @@ func (c *Client) UploadBytes(
 	content []byte,
 	opts *UploadOptions,
 ) (UploadResult, error) {
-	_ = bytes.Reader{}
 	return c.Upload(ctx, bucket, key, bytes.NewReader(content), int64(len(content)), opts)
 }
 
