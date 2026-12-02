@@ -15,7 +15,7 @@ const (
 	MinPartSize = 5 * 1024 * 1024 // 5MiB
 
 	// MaxPartSize is the maximum allowed part size for multipart uploads.
-	MaxPartSize = 5 * 1024 * 1024 * 1024 // 50MiB
+	MaxPartSize = 5 * 1024 * 1024 * 1024 // 5GiB
 
 	// MaxParts is the maximum allowed number of parts for multipart uploads.
 	MaxParts = 10_000
