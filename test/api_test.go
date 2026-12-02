@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/termermc/go-micro-s3/client/api"
+	"pkg.termer.net/micro-s3/api"
 )
 
 func putString(t *testing.T, c *api.Client, bucket, key, data string) {

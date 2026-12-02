@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/termermc/go-micro-s3/client"
-	"github.com/termermc/go-micro-s3/client/api"
+	client "pkg.termer.net/micro-s3"
+	"pkg.termer.net/micro-s3/api"
 )
 
 const mib = 1 << 20

@@ -5,7 +5,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/termermc/go-micro-s3/client/api"
+	"pkg.termer.net/micro-s3/api"
 )
 
 // GetObjectOptions are optional parameters for Client.GetObject and Client.WriteObjectTo.

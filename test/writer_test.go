@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/termermc/go-micro-s3/client"
+	client "pkg.termer.net/micro-s3"
 )
 
 // oddChunk is a write size that does not divide the part size, so writes straddle part boundaries.

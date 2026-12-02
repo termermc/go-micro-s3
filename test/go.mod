@@ -1,10 +1,10 @@
-module github.com/termermc/go-micro-s3/test
+module test
 
 go 1.27.2
 
 require (
-	github.com/termermc/go-micro-s3/client v0.0.0
 	github.com/testcontainers/testcontainers-go v0.44.0
+	pkg.termer.net/micro-s3 v0.0.0
 )
 
 require (
@@ -60,4 +60,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/termermc/go-micro-s3/client => ../client
+replace pkg.termer.net/micro-s3 => ../client

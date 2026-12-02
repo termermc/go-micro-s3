@@ -1,3 +1,3 @@
-module github.com/termermc/go-micro-s3/client
+module pkg.termer.net/micro-s3
 
 go 1.27.2

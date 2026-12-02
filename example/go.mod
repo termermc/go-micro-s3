@@ -1,5 +1,7 @@
-module github.com/termermc/go-micro-s3/example
+module example
 
 go 1.27.2
 
-replace github.com/termermc/go-micro-s3/client => ../client
+require pkg.termer.net/micro-s3 v0.0.0
+
+replace pkg.termer.net/micro-s3 => ../client

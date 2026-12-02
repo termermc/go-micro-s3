@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/termermc/go-micro-s3/client/api"
+	"pkg.termer.net/micro-s3/api"
 )
 
 // UploadOptions are optional parameters for Client.Upload.

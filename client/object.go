@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/termermc/go-micro-s3/client/api"
+	"pkg.termer.net/micro-s3/api"
 )
 
 // ObjectInfo describes an object.

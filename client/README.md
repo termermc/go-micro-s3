@@ -10,7 +10,7 @@ See [Supported Features](#supported-features).
 Get it:
 
 ```bash
-go get -u github.com/termermc/go-micro-s3/client
+go get -u pkg.termer.net/micro-s3
 ```
 
 ## Example
@@ -22,7 +22,7 @@ import (
 	"context"
 	"os"
 
-	s3 "github.com/termermc/go-micro-s3/client"
+	s3 "pkg.termer.net/micro-s3"
 )
 
 const bucketName = "files"

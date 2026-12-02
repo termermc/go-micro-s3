@@ -3,7 +3,7 @@ package client
 import (
 	"errors"
 
-	"github.com/termermc/go-micro-s3/client/api"
+	"pkg.termer.net/micro-s3/api"
 )
 
 // Config holds the settings needed to talk to an S3 endpoint.

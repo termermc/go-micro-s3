@@ -4,12 +4,12 @@ import (
 	"context"
 	"os"
 
-	s3 "github.com/termermc/go-micro-s3/client"
+	s3 "pkg.termer.net/micro-s3"
 )
 
 const bucketName = "files"
 
-func main() {
+func CreateBucketAndUploadFile() error {
 	client, err := s3.New(s3.Config{
 		Endpoint:        os.Getenv("AWS_ENDPOINT"),
 		Region:          os.Getenv("AWS_REGION"),
@@ -17,14 +17,14 @@ func main() {
 		SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
 	})
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	ctx := context.Background()
 
 	err = client.CreateBucket(ctx, bucketName, nil)
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	res, err := client.UploadFile(
@@ -35,8 +35,17 @@ func main() {
 		nil,
 	)
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	println("ETag: " + res.ETag)
+
+	return nil
+}
+
+func main() {
+	err := CreateBucketAndUploadFile()
+	if err != nil {
+		panic(err)
+	}
 }

@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/termermc/go-micro-s3/client/api"
+	"pkg.termer.net/micro-s3/api"
 )
 
 // BucketsOptions are optional parameters for Client.Buckets.
