@@ -60,4 +60,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace pkg.termer.net/micro-s3 => ../client
+replace pkg.termer.net/micro-s3 => ../lib

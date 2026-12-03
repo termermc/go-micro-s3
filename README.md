@@ -1,1 +1,1 @@
-client/README.md
+lib/README.md
