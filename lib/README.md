@@ -1,4 +1,4 @@
-# go-micro-s3
+# micro-s3
 
 An S3 client in Go with no external dependencies.
 
