@@ -62,6 +62,9 @@ func main() {
 
 See [example](example).
 
+Set `UploadOptions.AbortTimeout` to bound multipart cleanup, including after the upload context is canceled.
+An omitted or zero value uses the one-minute default.
+
 ## Supported Features
 
 Supported S3 calls:

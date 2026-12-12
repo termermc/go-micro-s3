@@ -14,7 +14,7 @@ import (
 	"pkg.termer.net/micro-s3/api"
 )
 
-// UploadOptions are optional parameters for Client.Upload.
+// UploadOptions are optional parameters for uploading an object.
 type UploadOptions struct {
 	ContentType string
 	Metadata    api.ObjectCustomMetadata
@@ -25,16 +25,16 @@ type UploadOptions struct {
 	// ExtraHeaders are additional headers to send with every request the call makes, if any.
 	// Headers set by the call itself take precedence over extra headers with the same name.
 	ExtraHeaders http.Header
+
+	// AbortTimeout bounds the request that aborts a multipart upload.
+	// Zero uses the default of one minute. A negative value expires immediately.
+	AbortTimeout time.Duration
 }
 
 // UploadResult is the result of Client.Upload.
 type UploadResult struct {
 	ETag string
 }
-
-// TODO Make this an option
-// abortTimeout bounds the cleanup request sent after a failed multipart upload.
-const abortTimeout = time.Minute
 
 // UnknownSize can be passed as the size to Client.Upload and Client.CreateUploadWriter when the size of the content is
 // not known.
@@ -120,15 +120,19 @@ func withAbortErr(err error, abortErr error) error {
 }
 
 // abortMultipart aborts a multipart upload, even if ctx has been canceled.
-func (c *Client) abortMultipart(ctx context.Context, bucket, key, uploadId string, extraHeaders http.Header) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abortTimeout)
+func (c *Client) abortMultipart(ctx context.Context, bucket, key, uploadId string, opts UploadOptions) error {
+	timeout := opts.AbortTimeout
+	if timeout == 0 {
+		timeout = time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
 	err := c.api.AbortMultipartUpload(ctx, &api.AbortMultipartUploadInput{
 		Bucket:       bucket,
 		Key:          key,
 		UploadId:     uploadId,
-		ExtraHeaders: extraHeaders,
+		ExtraHeaders: opts.ExtraHeaders,
 	})
 	if err != nil {
 		return fmt.Errorf("s3: aborting multipart upload %s: %w", uploadId, err)
@@ -720,7 +724,7 @@ func (w *sizedUploadWriter) abort() error {
 	if !w.multipart {
 		return nil
 	}
-	return w.c.abortMultipart(w.ctx, w.bucket, w.key, w.uploadId, w.opts.ExtraHeaders)
+	return w.c.abortMultipart(w.ctx, w.bucket, w.key, w.uploadId, w.opts)
 }
 
 // MultipartWriter uploads an object of unknown size as a multipart upload.
@@ -964,7 +968,7 @@ func (w *MultipartWriter) closeEmpty() error {
 	}
 
 	// No parts have been uploaded, so there is nothing to wait for before aborting.
-	if err := w.c.abortMultipart(w.ctx, w.bucket, w.key, w.uploadId, w.opts.ExtraHeaders); err != nil {
+	if err := w.c.abortMultipart(w.ctx, w.bucket, w.key, w.uploadId, w.opts); err != nil {
 		w.cancel(err)
 		return err
 	}
@@ -1028,5 +1032,5 @@ func (w *MultipartWriter) abort() error {
 	w.cancel(errWriterAborted)
 	w.wg.Wait()
 
-	return w.c.abortMultipart(w.ctx, w.bucket, w.key, w.uploadId, w.opts.ExtraHeaders)
+	return w.c.abortMultipart(w.ctx, w.bucket, w.key, w.uploadId, w.opts)
 }
