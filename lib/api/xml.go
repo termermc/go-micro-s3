@@ -20,6 +20,7 @@ const maxXmlBodySize = 16 * 1024 * 1024 // 16MiB
 // This is useful in the edge cases where S3 returns an error with a 200 status.
 // See https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html
 // and https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html
+// and https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html
 func decodeXmlBody(resp *http.Response, v any, checkEmbeddedError bool) error {
 	defer func() {
 		_ = resp.Body.Close()
@@ -121,6 +122,11 @@ type DeleteError struct {
 
 func (e DeleteError) Error() string {
 	return fmt.Sprintf("s3: deleting %q: %s: %s", e.Key, e.Code, e.Message)
+}
+
+type copyPartResult struct {
+	ETag         string    `xml:"ETag"`
+	LastModified time.Time `xml:"LastModified"`
 }
 
 type copyObjectResult struct {

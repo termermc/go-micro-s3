@@ -527,3 +527,123 @@ func TestClientBuckets(t *testing.T) {
 		t.Errorf("BucketExists after delete = %v, %v", ok, err)
 	}
 }
+
+// copyEtag returns the ETag of a copied object, to tell whether it was copied in parts ("-N" suffix) or whole.
+func copyEtag(t *testing.T, c *client.Client, key string, sseC *api.SseCustomerKey) string {
+	t.Helper()
+	info, err := c.Stat(context.Background(), env.Bucket, key, &client.StatOptions{SseC: sseC})
+	if err != nil {
+		t.Fatalf("Stat(%q): %v", key, err)
+	}
+	return info.ETag
+}
+
+func TestClientCopyMaxSize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := prefix(t)
+	const size = 2*api.MinPartSize + 1234
+	srcKey := p + "src"
+
+	// The default client uploads this in a single request, so its ETag has no part count.
+	uploader := newClient(t)
+	_, err := uploader.Upload(ctx, env.Bucket, srcKey, newGenReader(40, size), size, &client.UploadOptions{
+		ContentType: "application/x-src",
+		Metadata:    map[string]string{"orig": "yes"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcEtag := copyEtag(t, uploader, srcKey, nil)
+	src := client.ObjectRef{Bucket: env.Bucket, Key: srcKey}
+	dst := func(name string) client.ObjectRef { return client.ObjectRef{Bucket: env.Bucket, Key: p + name} }
+
+	// Objects over the client's limit are copied in parts, keeping the content type and metadata.
+	c := newClient(t, client.WithPartSize(5*mib), client.WithConcurrency(3), client.WithMaxCopyObjectSize(5*mib))
+	if err := c.Copy(ctx, src, dst("parts"), nil); err != nil {
+		t.Fatalf("Copy over limit: %v", err)
+	}
+	if etag := copyEtag(t, c, p+"parts", nil); !strings.HasSuffix(etag, `-3"`) {
+		t.Errorf("Copy over limit: ETag = %s, want a 3-part ETag", etag)
+	}
+	checkDownload(t, c, p+"parts", 40, size, nil)
+	info, err := c.Stat(ctx, env.Bucket, p+"parts", nil)
+	if err != nil || info.ContentType != "application/x-src" || info.Metadata["orig"] != "yes" {
+		t.Errorf("Copy over limit: Stat = %+v, %v", info, err)
+	}
+	noUploadsLeft(t, c, p+"parts")
+
+	// Metadata replacement also applies to copies in parts.
+	err = c.Copy(ctx, src, dst("parts-replaced"), &client.CopyOptions{
+		ReplaceMetadata: true, ContentType: "text/x-new", Metadata: map[string]string{"new": "1"},
+	})
+	if err != nil {
+		t.Fatalf("Copy over limit with new metadata: %v", err)
+	}
+	info, err = c.Stat(ctx, env.Bucket, p+"parts-replaced", nil)
+	if err != nil || info.ContentType != "text/x-new" || info.Metadata["new"] != "1" || info.Metadata["orig"] != "" {
+		t.Errorf("Copy over limit with new metadata: Stat = %+v, %v", info, err)
+	}
+
+	// Per-call overrides: no limit, or a limit the object fits in, copies with a single request.
+	for name, limit := range map[string]int64{"unlimited": client.NoCopyObjectLimit, "fits": size} {
+		if err := c.Copy(ctx, src, dst(name), &client.CopyOptions{MaxCopyObjectSize: limit}); err != nil {
+			t.Fatalf("Copy %s: %v", name, err)
+		}
+		if etag := copyEtag(t, c, p+name, nil); etag != srcEtag {
+			t.Errorf("Copy %s: ETag = %s, want the source's %s", name, etag, srcEtag)
+		}
+		checkDownload(t, c, p+name, 40, size, nil)
+	}
+
+	// A per-call limit can also lower the client's limit.
+	unlimited := newClient(t, client.WithPartSize(5*mib), client.WithMaxCopyObjectSize(client.NoCopyObjectLimit))
+	if err := unlimited.Copy(ctx, src, dst("lowered"), &client.CopyOptions{MaxCopyObjectSize: 5 * mib}); err != nil {
+		t.Fatalf("Copy with lowered limit: %v", err)
+	}
+	if etag := copyEtag(t, c, p+"lowered", nil); !strings.HasSuffix(etag, `-3"`) {
+		t.Errorf("Copy with lowered limit: ETag = %s, want a 3-part ETag", etag)
+	}
+
+	// The default limit is 5 GiB, so this is a single request.
+	if err := uploader.Copy(ctx, src, dst("default"), nil); err != nil {
+		t.Fatalf("Copy with default limit: %v", err)
+	}
+	if etag := copyEtag(t, c, p+"default", nil); etag != srcEtag {
+		t.Errorf("Copy with default limit: ETag = %s, want the source's %s", etag, srcEtag)
+	}
+
+	// A missing source is reported as not found on both paths.
+	missing := client.ObjectRef{Bucket: env.Bucket, Key: p + "missing"}
+	if err := c.Copy(ctx, missing, dst("x"), nil); !api.IsNotFound(err) {
+		t.Errorf("Copy missing with limit: %v", err)
+	}
+	if err := unlimited.Copy(ctx, missing, dst("x"), nil); !api.IsNotFound(err) {
+		t.Errorf("Copy missing without limit: %v", err)
+	}
+}
+
+func TestClientCopySseCParts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := prefix(t)
+	const size = api.MinPartSize + 999
+	k, k2 := randomKey(t), randomKey(t)
+
+	c := newClient(t, client.WithPartSize(5*mib), client.WithMaxCopyObjectSize(1*mib))
+	_, err := c.Upload(ctx, env.Bucket, p+"src", newGenReader(41, size), size, &client.UploadOptions{SseC: &k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Copy(ctx,
+		client.ObjectRef{Bucket: env.Bucket, Key: p + "src"},
+		client.ObjectRef{Bucket: env.Bucket, Key: p + "dst"},
+		&client.CopyOptions{SrcSseC: &k, SseC: &k2})
+	if err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	if etag := copyEtag(t, c, p+"dst", &k2); !strings.HasSuffix(etag, `-2"`) {
+		t.Errorf("ETag = %s, want a 2-part ETag", etag)
+	}
+	checkDownload(t, c, p+"dst", 41, size, &client.GetObjectOptions{SseC: &k2})
+}

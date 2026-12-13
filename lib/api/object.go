@@ -391,10 +391,15 @@ type CopyObjectOutput struct {
 	LastModified time.Time
 }
 
+// copySource returns the X-Amz-Copy-Source header value for an object.
+func copySource(bucket, key string) string {
+	return "/" + bucket + "/" + UriEncode(key, false)
+}
+
 // CopyObject copies an object server-side.
 func (c *Client) CopyObject(ctx context.Context, in *CopyObjectInput) (*CopyObjectOutput, error) {
 	h := newHeader(in.ExtraHeaders)
-	h.Set("X-Amz-Copy-Source", "/"+in.SrcBucket+"/"+UriEncode(in.SrcKey, false))
+	h.Set("X-Amz-Copy-Source", copySource(in.SrcBucket, in.SrcKey))
 	if in.MetadataDirective != "" {
 		h.Set("X-Amz-Metadata-Directive", string(in.MetadataDirective))
 	}

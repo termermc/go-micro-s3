@@ -76,6 +76,7 @@ Supported S3 calls:
  - ListObjectsV2
  - CreateMultipartUpload
  - UploadPart
+ - UploadPartCopy
  - CompleteMultipartUpload
  - AbortMultipartUpload
  - ListMultipartUploads

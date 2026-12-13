@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 const (
@@ -144,6 +145,103 @@ func (c *Client) UploadPart(ctx context.Context, in *UploadPartInput) (*UploadPa
 
 	return &UploadPartOutput{
 		ETag: resp.Header.Get("ETag"),
+	}, nil
+}
+
+// CopySourceRange is an inclusive byte range of a copy source.
+// Unlike GetObjectRange, both ends are required: S3 does not accept open-ended copy ranges.
+type CopySourceRange struct {
+	// The offset of the first byte to copy.
+	Offset int64
+
+	// The offset of the last byte to copy.
+	// Inclusive.
+	End int64
+}
+
+// ToHeader returns an X-Amz-Copy-Source-Range header value based on this range.
+func (r CopySourceRange) ToHeader() string {
+	return "bytes=" + strconv.FormatInt(r.Offset, 10) + "-" + strconv.FormatInt(r.End, 10)
+}
+
+// UploadPartCopyInput is the input to UploadPartCopy.
+type UploadPartCopyInput struct {
+	Bucket   string
+	Key      string
+	UploadId string
+
+	// PartNumber must be in the range [1, MaxParts].
+	PartNumber int
+
+	SrcBucket string
+	SrcKey    string
+
+	// SrcRange is the range of the source object to copy into the part.
+	// If nil, the whole source object is copied.
+	// Every part except the last must be at least MinPartSize bytes, and no part may exceed MaxPartSize.
+	// Some servers, such as Garage, also refuse to copy a whole source object smaller than MinPartSize, even as the
+	// last part.
+	SrcRange *CopySourceRange
+
+	// SrcSseC is the key the source object is encrypted with, if any.
+	SrcSseC *SseCustomerKey
+
+	// SseC is the SSE-C key to use for encrypting the object, if any.
+	// This value must match the one passed to Client.CreateMultipartUpload.
+	SseC *SseCustomerKey
+
+	// ExtraHeaders are additional headers to send with the request, if any.
+	// Headers set by the call itself take precedence over extra headers with the same name.
+	ExtraHeaders http.Header
+}
+
+// UploadPartCopyOutput is the result of UploadPartCopy.
+type UploadPartCopyOutput struct {
+	ETag         string
+	LastModified time.Time
+}
+
+// UploadPartCopy copies all or a byte range of an existing object server-side into one part of a multipart upload.
+// The resulting ETag is used in CompleteMultipartUpload the same way as the one from UploadPart.
+func (c *Client) UploadPartCopy(ctx context.Context, in *UploadPartCopyInput) (*UploadPartCopyOutput, error) {
+	if in.PartNumber < 1 || in.PartNumber > MaxParts {
+		return nil, errors.New("s3: part number out of range")
+	}
+	if r := in.SrcRange; r != nil && (r.Offset < 0 || r.End < r.Offset) {
+		return nil, errors.New("s3: invalid SrcRange")
+	}
+
+	h := newHeader(in.ExtraHeaders)
+	h.Set("X-Amz-Copy-Source", copySource(in.SrcBucket, in.SrcKey))
+	if in.SrcRange != nil {
+		h.Set("X-Amz-Copy-Source-Range", in.SrcRange.ToHeader())
+	}
+	setCopySourceSseC(h, in.SrcSseC)
+	setSseC(h, in.SseC)
+
+	resp, err := c.Do(ctx, &Request{
+		Method: http.MethodPut,
+		Bucket: in.Bucket,
+		Key:    in.Key,
+		Query: url.Values{
+			"partNumber": {strconv.Itoa(in.PartNumber)},
+			"uploadId":   {in.UploadId},
+		},
+		Header: h,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Like CopyObject, UploadPartCopy can fail after returning a 200 status.
+	var res copyPartResult
+	if err = decodeXmlBody(resp, &res, true); err != nil {
+		return nil, err
+	}
+
+	return &UploadPartCopyOutput{
+		ETag:         res.ETag,
+		LastModified: res.LastModified,
 	}, nil
 }
 

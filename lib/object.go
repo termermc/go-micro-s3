@@ -170,18 +170,62 @@ type CopyOptions struct {
 	ContentType string
 	Metadata    map[string]string
 
+	// MaxCopyObjectSize is the size above which the object is copied in parts instead of with a single CopyObject
+	// request.
+	// 0 uses the client's setting (see WithMaxCopyObjectSize), and NoCopyObjectLimit (or any negative value) always
+	// uses a single request.
+	MaxCopyObjectSize int64
+
 	// ExtraHeaders are additional headers to send with every request the call makes, if any.
 	// Headers set by the call itself take precedence over extra headers with the same name.
 	ExtraHeaders http.Header
 }
 
-// Copy copies an object server-side (up to 5 GiB, the S3 single-copy limit).
+// Copy copies an object server-side.
+//
+// Objects up to the maximum CopyObject size (see WithMaxCopyObjectSize and CopyOptions.MaxCopyObjectSize) are copied
+// with a single CopyObject request. Larger objects are copied as a multipart upload whose parts are copied
+// server-side with UploadPartCopy, using the client's part size and concurrency (see WithPartSize and
+// WithConcurrency); a failed multipart copy is aborted.
+//
+// When a maximum size is set, Copy first sends a HeadObject request for the source's size. With NoCopyObjectLimit,
+// it sends only the CopyObject request.
+//
+// A multipart copy keeps only the source's content type and user metadata; other headers, such as Cache-Control
+// and Content-Encoding, are not copied.
+//
 // opts may be nil.
 func (c *Client) Copy(ctx context.Context, src, dst ObjectRef, opts *CopyOptions) error {
 	if opts == nil {
 		opts = &CopyOptions{}
 	}
 
+	maxSize := opts.MaxCopyObjectSize
+	if maxSize == 0 {
+		maxSize = c.maxCopyObjectSize
+	}
+	if maxSize < 0 {
+		return c.copyObject(ctx, src, dst, opts)
+	}
+
+	head, err := c.api.HeadObject(ctx, &api.HeadObjectInput{
+		Bucket:       src.Bucket,
+		Key:          src.Key,
+		SseC:         opts.SrcSseC,
+		ExtraHeaders: opts.ExtraHeaders,
+	})
+	if err != nil {
+		return err
+	}
+	if head.ContentLength <= maxSize {
+		return c.copyObject(ctx, src, dst, opts)
+	}
+
+	return c.copyMultipart(ctx, src, dst, head.ObjectMeta, opts)
+}
+
+// copyObject copies an object with a single CopyObject request.
+func (c *Client) copyObject(ctx context.Context, src, dst ObjectRef, opts *CopyOptions) error {
 	in := &api.CopyObjectInput{
 		SrcBucket:    src.Bucket,
 		SrcKey:       src.Key,
@@ -199,6 +243,69 @@ func (c *Client) Copy(ctx context.Context, src, dst ObjectRef, opts *CopyOptions
 
 	_, err := c.api.CopyObject(ctx, in)
 	return err
+}
+
+// copyMultipart copies an object of known metadata as a multipart upload of UploadPartCopy parts.
+func (c *Client) copyMultipart(ctx context.Context, src, dst ObjectRef, srcMeta api.ObjectMeta, opts *CopyOptions) error {
+	size := srcMeta.ContentLength
+	partSize, numParts, err := partLayout(size, c.partSize)
+	if err != nil {
+		return err
+	}
+
+	contentType, metadata := srcMeta.ContentType, srcMeta.Metadata
+	if opts.ReplaceMetadata {
+		contentType, metadata = opts.ContentType, opts.Metadata
+	}
+
+	created, err := c.api.CreateMultipartUpload(ctx, &api.CreateMultipartUploadInput{
+		Bucket:       dst.Bucket,
+		Key:          dst.Key,
+		ContentType:  contentType,
+		Metadata:     metadata,
+		SseC:         opts.SseC,
+		ExtraHeaders: opts.ExtraHeaders,
+	})
+	if err != nil {
+		return err
+	}
+
+	parts := make([]api.CompletedPart, numParts)
+	err = c.uploadPartsParallel(ctx, numParts, func(ctx context.Context, i int) error {
+		offset := int64(i) * partSize
+		out, err := c.api.UploadPartCopy(ctx, &api.UploadPartCopyInput{
+			Bucket:       dst.Bucket,
+			Key:          dst.Key,
+			UploadId:     created.UploadId,
+			PartNumber:   i + 1,
+			SrcBucket:    src.Bucket,
+			SrcKey:       src.Key,
+			SrcRange:     &api.CopySourceRange{Offset: offset, End: min(offset+partSize, size) - 1},
+			SrcSseC:      opts.SrcSseC,
+			SseC:         opts.SseC,
+			ExtraHeaders: opts.ExtraHeaders,
+		})
+		if err != nil {
+			return err
+		}
+
+		parts[i] = api.CompletedPart{PartNumber: i + 1, ETag: out.ETag}
+		return nil
+	})
+	if err == nil {
+		_, err = c.api.CompleteMultipartUpload(ctx, &api.CompleteMultipartUploadInput{
+			Bucket:       dst.Bucket,
+			Key:          dst.Key,
+			UploadId:     created.UploadId,
+			Parts:        parts,
+			ExtraHeaders: opts.ExtraHeaders,
+		})
+	}
+	if err != nil {
+		return withAbortErr(err, c.abortMultipart(ctx, dst.Bucket, dst.Key, created.UploadId, opts.ExtraHeaders))
+	}
+
+	return nil
 }
 
 // ListOptions are optional parameters for Client.List.
