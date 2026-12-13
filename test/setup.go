@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	garageImage  = "docker.io/dxflrs/garage:v2.4.1"
+	garageImage  = "docker.io/dxflrs/garage:v2.6.0"
 	garageRegion = "garage"
 	garageBucket = "test-bucket"
 )
