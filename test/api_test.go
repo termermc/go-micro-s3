@@ -644,3 +644,184 @@ func TestApiSseCMultipart(t *testing.T) {
 	_, err = c.GetObject(ctx, &api.GetObjectInput{Bucket: env.Bucket, Key: key})
 	_ = wantS3Error(t, err, 400)
 }
+
+// completeCopy finishes a multipart upload and checks the resulting object's body against want.
+func completeCopy(t *testing.T, c *api.Client, key, uploadId string, parts []api.CompletedPart, want []byte, sseC *api.SseCustomerKey) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := c.CompleteMultipartUpload(ctx, &api.CompleteMultipartUploadInput{
+		Bucket: env.Bucket, Key: key, UploadId: uploadId, Parts: parts,
+	})
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload: %v", err)
+	}
+	get, err := c.GetObject(ctx, &api.GetObjectInput{Bucket: env.Bucket, Key: key, SseC: sseC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, get.Body); !bytes.Equal(got, want) {
+		t.Errorf("copied body mismatch: got %d bytes, want %d", len(got), len(want))
+	}
+}
+
+func TestApiUploadPartCopy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newApi(t)
+	p := prefix(t)
+	src := p + "src file"
+	src2 := p + "src2"
+	dst := p + "dst"
+
+	data := genBytes(20, 2*api.MinPartSize+1234)
+	_, err := c.PutObject(ctx, &api.PutObjectInput{
+		Bucket: env.Bucket, Key: src, Body: bytes.NewReader(data), ContentLength: int64(len(data)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Garage refuses whole-object part copies of sources smaller than MinPartSize, even for the last part.
+	data2 := genBytes(21, api.MinPartSize)
+	_, err = c.PutObject(ctx, &api.PutObjectInput{
+		Bucket: env.Bucket, Key: src2, Body: bytes.NewReader(data2), ContentLength: int64(len(data2)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := c.CreateMultipartUpload(ctx, &api.CreateMultipartUploadInput{
+		Bucket: env.Bucket, Key: dst, ContentType: "application/x-copied",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Two ranged parts covering the source, then a whole second object as the last part.
+	ranges := []*api.CopySourceRange{
+		{Offset: 0, End: api.MinPartSize - 1},
+		{Offset: api.MinPartSize, End: int64(len(data)) - 1},
+	}
+	var parts []api.CompletedPart
+	for i, r := range ranges {
+		out, err := c.UploadPartCopy(ctx, &api.UploadPartCopyInput{
+			Bucket: env.Bucket, Key: dst, UploadId: created.UploadId, PartNumber: i + 1,
+			SrcBucket: env.Bucket, SrcKey: src, SrcRange: r,
+		})
+		if err != nil {
+			t.Fatalf("UploadPartCopy %d: %v", i+1, err)
+		}
+		if out.ETag == "" {
+			t.Errorf("UploadPartCopy %d returned empty ETag", i+1)
+		}
+		parts = append(parts, api.CompletedPart{PartNumber: i + 1, ETag: out.ETag})
+	}
+	out, err := c.UploadPartCopy(ctx, &api.UploadPartCopyInput{
+		Bucket: env.Bucket, Key: dst, UploadId: created.UploadId, PartNumber: 3,
+		SrcBucket: env.Bucket, SrcKey: src2,
+	})
+	if err != nil {
+		t.Fatalf("UploadPartCopy whole object: %v", err)
+	}
+	parts = append(parts, api.CompletedPart{PartNumber: 3, ETag: out.ETag})
+
+	completeCopy(t, c, dst, created.UploadId, parts, append(slices.Clone(data), data2...), nil)
+	head, err := c.HeadObject(ctx, &api.HeadObjectInput{Bucket: env.Bucket, Key: dst})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.ContentType != "application/x-copied" {
+		t.Errorf("copied content type = %q", head.ContentType)
+	}
+}
+
+func TestApiUploadPartCopyErrors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newApi(t)
+	p := prefix(t)
+	key := p + "dst"
+	putString(t, c, env.Bucket, p+"src", "0123456789")
+
+	created, err := c.CreateMultipartUpload(ctx, &api.CreateMultipartUploadInput{Bucket: env.Bucket, Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = c.AbortMultipartUpload(ctx, &api.AbortMultipartUploadInput{Bucket: env.Bucket, Key: key, UploadId: created.UploadId})
+	})
+	in := func() *api.UploadPartCopyInput {
+		return &api.UploadPartCopyInput{
+			Bucket: env.Bucket, Key: key, UploadId: created.UploadId, PartNumber: 1,
+			SrcBucket: env.Bucket, SrcKey: p + "src",
+		}
+	}
+
+	// Client-side validation.
+	bad := in()
+	bad.PartNumber = 0
+	if _, err = c.UploadPartCopy(ctx, bad); err == nil {
+		t.Error("part number 0 accepted")
+	}
+	bad = in()
+	bad.SrcRange = &api.CopySourceRange{Offset: 5, End: 4}
+	if _, err = c.UploadPartCopy(ctx, bad); err == nil {
+		t.Error("inverted range accepted")
+	}
+
+	// Missing source.
+	bad = in()
+	bad.SrcKey = p + "missing"
+	if _, err = c.UploadPartCopy(ctx, bad); !api.IsNotFound(err) {
+		t.Errorf("missing source: expected not found, got %v", err)
+	}
+
+	// Range past the end of the source.
+	bad = in()
+	bad.SrcRange = &api.CopySourceRange{Offset: 0, End: 100}
+	_, err = c.UploadPartCopy(ctx, bad)
+	_ = wantS3Error(t, err, 400, 416)
+}
+
+func TestApiSseCUploadPartCopy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newApi(t)
+	p := prefix(t)
+	src := p + "secret-src"
+	dst := p + "secret-dst"
+	k := randomKey(t)
+	k2 := randomKey(t)
+
+	data := genBytes(30, api.MinPartSize+999)
+	_, err := c.PutObject(ctx, &api.PutObjectInput{
+		Bucket: env.Bucket, Key: src, Body: bytes.NewReader(data), ContentLength: int64(len(data)), SseC: &k,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := c.CreateMultipartUpload(ctx, &api.CreateMultipartUploadInput{Bucket: env.Bucket, Key: dst, SseC: &k2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranges := []*api.CopySourceRange{
+		{Offset: 0, End: api.MinPartSize - 1},
+		{Offset: api.MinPartSize, End: int64(len(data)) - 1},
+	}
+	var parts []api.CompletedPart
+	for i, r := range ranges {
+		out, err := c.UploadPartCopy(ctx, &api.UploadPartCopyInput{
+			Bucket: env.Bucket, Key: dst, UploadId: created.UploadId, PartNumber: i + 1,
+			SrcBucket: env.Bucket, SrcKey: src, SrcRange: r, SrcSseC: &k, SseC: &k2,
+		})
+		if err != nil {
+			t.Fatalf("UploadPartCopy %d: %v", i+1, err)
+		}
+		parts = append(parts, api.CompletedPart{PartNumber: i + 1, ETag: out.ETag})
+	}
+	completeCopy(t, c, dst, created.UploadId, parts, data, &k2)
+
+	// The copy is encrypted with the new key, not the source's.
+	_, err = c.GetObject(ctx, &api.GetObjectInput{Bucket: env.Bucket, Key: dst, SseC: &k})
+	_ = wantS3Error(t, err, 400, 403)
+}
