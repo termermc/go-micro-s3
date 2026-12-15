@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	client "pkg.termer.net/micro-s3"
 )
@@ -93,6 +94,17 @@ func newFailingClient(t *testing.T, part int, opts ...client.Option) *client.Cli
 		t.Fatal(err)
 	}
 	return c
+}
+
+type abortDeadlineTransport struct {
+	deadline time.Time
+}
+
+func (a *abortDeadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodDelete && r.URL.Query().Has("uploadId") {
+		a.deadline, _ = r.Context().Deadline()
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 // errAtEnd yields the content of r, then fails instead of returning io.EOF.
@@ -229,6 +241,54 @@ func TestClientUploadUnknownSizeErrors(t *testing.T) {
 			t.Fatal("Upload with nil reader and unknown size succeeded")
 		}
 	})
+}
+
+func TestClientUploadAbortTimeout(t *testing.T) {
+	t.Parallel()
+	const abortTimeout = 5 * time.Second
+	opts := &client.UploadOptions{AbortTimeout: abortTimeout}
+	failedReader := &errAtEnd{r: strings.NewReader(""), err: errors.New("read failed")}
+
+	cases := []struct {
+		name        string
+		content     io.Reader
+		size        int64
+		opts        *client.UploadOptions
+		wantTimeout time.Duration
+		wantError   bool
+	}{
+		{"default", strings.NewReader(""), client.UnknownSize, &client.UploadOptions{}, time.Minute, false},
+		{"failed-sized-upload", strings.NewReader(""), 1, opts, abortTimeout, true},
+		{"failed-unknown-size-upload", failedReader, client.UnknownSize, opts, abortTimeout, true},
+		{"empty-unknown-size-upload", strings.NewReader(""), client.UnknownSize, opts, abortTimeout, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			transport := &abortDeadlineTransport{}
+			cfg := env.Config()
+			cfg.HttpClient = &http.Client{Transport: transport}
+			c, err := client.New(cfg, client.WithMultipartThreshold(0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := prefix(t) + "upload"
+
+			started := time.Now()
+			_, err = c.Upload(context.Background(), env.Bucket, key, tc.content, tc.size, tc.opts)
+			finished := time.Now()
+			if (err != nil) != tc.wantError {
+				t.Fatalf("Upload error = %v, want error: %t", err, tc.wantError)
+			}
+			if transport.deadline.IsZero() {
+				t.Fatal("multipart abort request did not have a deadline")
+			}
+			if transport.deadline.Before(started.Add(tc.wantTimeout)) || transport.deadline.After(finished.Add(tc.wantTimeout)) {
+				t.Errorf("abort deadline = %v, want %v after cleanup started", transport.deadline, tc.wantTimeout)
+			}
+			noUploadsLeft(t, c, key)
+		})
+	}
 }
 
 func TestClientMultipartWriter(t *testing.T) {
